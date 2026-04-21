@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import StratifiedKFold, train_test_split
 
 
 def split_data(
@@ -52,19 +52,23 @@ def split_data(
     """
 
     idx = np.arange(len(y))
-
-    idx_train_val, idx_test = train_test_split(
-        idx,
-        test_size=test_size,
-        random_state=random_state,
-        stratify=y,
-    )
+    n_splits = 5
     relative_val = val_size / (1.0 - test_size)
-    idx_train, idx_val = train_test_split(
-        idx_train_val,
-        test_size=relative_val,
+    splitter = StratifiedKFold(
+        n_splits=n_splits,
+        shuffle=True,
         random_state=random_state,
-        stratify=y[idx_train_val],
     )
-    return [(idx_train, idx_val, idx_test)]
 
+    folds: list[tuple[np.ndarray, np.ndarray | None, np.ndarray]] = []
+    for train_val_idx, test_idx in splitter.split(idx, y):
+        stratify_labels = y[train_val_idx]
+        idx_train, idx_val = train_test_split(
+            train_val_idx,
+            test_size=relative_val,
+            random_state=random_state,
+            stratify=stratify_labels,
+        )
+        folds.append((np.sort(idx_train), np.sort(idx_val), np.sort(test_idx)))
+
+    return folds

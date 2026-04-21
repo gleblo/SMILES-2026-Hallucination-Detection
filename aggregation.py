@@ -18,6 +18,7 @@ single entry point called from the notebook.
 from __future__ import annotations
 
 import torch
+import torch.nn.functional as F
 
 
 def aggregate(
@@ -41,21 +42,29 @@ def aggregate(
         Replace or extend the skeleton below with alternative layer selection,
         token pooling (mean, max, weighted), or multi-layer fusion strategies.
     """
-    # ------------------------------------------------------------------
-    # STUDENT: Replace or extend the aggregation below.
-    # ------------------------------------------------------------------
+    valid_len = int(attention_mask.sum().item())
+    valid_hidden = hidden_states[:, :valid_len, :]
+    tail_len = max(4, valid_len // 4)
+    tail_hidden = valid_hidden[:, -tail_len:, :]
 
-    # Default: last real token of the final transformer layer.
-    layer = hidden_states[-1]          # (seq_len, hidden_dim)
+    selected_layers = (-1, -2, -4)
+    features: list[torch.Tensor] = []
 
-    # Find the index of the last real (non-padding) token.
-    real_positions = attention_mask.nonzero(as_tuple=False)  # (n_real, 1)
-    last_pos = int(real_positions[-1].item())                 # scalar index
+    for layer_idx in selected_layers:
+        layer_hidden = valid_hidden[layer_idx]
+        tail_layer_hidden = tail_hidden[layer_idx]
+        last_token = layer_hidden[-1]
+        tail_mean = tail_layer_hidden.mean(dim=0)
+        features.extend([last_token, tail_mean])
 
-    feature = layer[last_pos]          # (hidden_dim,)
+    final_layer = valid_hidden[-1]
+    final_tail = tail_hidden[-1]
+    full_mean = final_layer.mean(dim=0)
+    tail_std = final_tail.std(dim=0, correction=0)
+    tail_gap = final_tail[-1] - tail_mean
+    features.extend([full_mean, tail_std, tail_gap])
 
-    return feature
-    # ------------------------------------------------------------------
+    return torch.cat(features, dim=0)
 
 
 def extract_geometric_features(
@@ -81,12 +90,48 @@ def extract_geometric_features(
         norms, inter-layer cosine similarity (representation drift), or
         sequence length.
     """
-    # ------------------------------------------------------------------
-    # STUDENT: Replace or extend the geometric feature extraction below.
-    # ------------------------------------------------------------------
+    valid_len = int(attention_mask.sum().item())
+    valid_hidden = hidden_states[:, :valid_len, :]
+    tail_len = max(4, valid_len // 4)
+    tail_hidden = valid_hidden[:, -tail_len:, :]
 
-    # Placeholder: returns an empty tensor (no geometric features).
-    return torch.zeros(0)
+    final_layer = valid_hidden[-1]
+    penultimate_layer = valid_hidden[-2]
+    deeper_layer = valid_hidden[-4]
+
+    final_tail = tail_hidden[-1]
+    penultimate_tail = tail_hidden[-2]
+    deeper_tail = tail_hidden[-4]
+
+    final_last = final_layer[-1]
+    penultimate_last = penultimate_layer[-1]
+    deeper_last = deeper_layer[-1]
+    final_tail_mean = final_tail.mean(dim=0)
+
+    token_norms = final_layer.norm(dim=1)
+    tail_norms = final_tail.norm(dim=1)
+
+    features = torch.tensor(
+        [
+            float(valid_len),
+            float(tail_len),
+            float(token_norms.mean().item()),
+            float(token_norms.std(correction=0).item()),
+            float(tail_norms.mean().item()),
+            float(tail_norms.std(correction=0).item()),
+            float(F.cosine_similarity(final_last, final_tail_mean, dim=0).item()),
+            float(F.cosine_similarity(final_last, penultimate_last, dim=0).item()),
+            float(F.cosine_similarity(final_last, deeper_last, dim=0).item()),
+            float(F.cosine_similarity(final_tail.mean(dim=0), penultimate_tail.mean(dim=0), dim=0).item()),
+            float(F.cosine_similarity(final_tail.mean(dim=0), deeper_tail.mean(dim=0), dim=0).item()),
+            float((final_last - penultimate_last).norm().item()),
+            float((final_last - deeper_last).norm().item()),
+            float((final_tail.mean(dim=0) - deeper_tail.mean(dim=0)).norm().item()),
+        ],
+        dtype=hidden_states.dtype,
+    )
+
+    return features
 
 
 def aggregation_and_feature_extraction(
