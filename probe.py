@@ -14,6 +14,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 from sklearn.metrics import f1_score
+from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
 
 
@@ -30,6 +31,7 @@ class HallucinationProbe(nn.Module):
         self._net: nn.Sequential | None = None  # built lazily in fit()
         self._scaler = StandardScaler()
         self._threshold: float = 0.5  # tuned by fit_hyperparameters()
+        self._classifier: LogisticRegression | None = None
 
     # ------------------------------------------------------------------
     # STUDENT: Replace or extend the network definition below.
@@ -42,11 +44,7 @@ class HallucinationProbe(nn.Module):
         Args:
             input_dim: Feature vector dimensionality.
         """
-        self._net = nn.Sequential(
-            nn.Linear(input_dim, 256),
-            nn.ReLU(),
-            nn.Linear(256, 1),
-        )
+        self._net = nn.Identity()
 
     # ------------------------------------------------------------------
 
@@ -61,7 +59,7 @@ class HallucinationProbe(nn.Module):
         """
         if self._net is None:
             raise RuntimeError(
-                "Network has not been built yet. Call fit() before forward()."
+                "Model has not been initialised yet. Call fit() before forward()."
             )
         return self._net(x).squeeze(-1)
 
@@ -79,34 +77,18 @@ class HallucinationProbe(nn.Module):
         Returns:
             ``self`` (for method chaining).
         """
-        X_scaled = self._scaler.fit_transform(X)
-
+        X_scaled = self._scaler.fit_transform(X).astype(np.float32)
         self._build_network(X_scaled.shape[1])
 
-        X_t = torch.from_numpy(X_scaled).float()
-        y_t = torch.from_numpy(y.astype(np.float32))
+        self._classifier = LogisticRegression(
+            C=0.03,
+            solver="lbfgs",
+            class_weight="balanced",
+            max_iter=4000,
+            random_state=42,
+        )
+        self._classifier.fit(X_scaled, y)
 
-        # Weight positive examples by neg/pos ratio to handle class imbalance.
-        n_pos = int(y.sum())
-        n_neg = len(y) - n_pos
-        pos_weight = torch.tensor([n_neg / max(n_pos, 1)], dtype=torch.float32)
-        criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
-
-        # ------------------------------------------------------------------
-        # STUDENT: Replace or extend the training loop below.
-        # ------------------------------------------------------------------
-        optimizer = torch.optim.Adam(self.parameters(), lr=1e-3)
-
-        self.train()
-        for _ in range(200):
-            optimizer.zero_grad()
-            logits = self(X_t)
-            loss = criterion(logits, y_t)
-            loss.backward()
-            optimizer.step()
-        # ------------------------------------------------------------------
-
-        self.eval()
         return self
 
     def fit_hyperparameters(
@@ -169,10 +151,9 @@ class HallucinationProbe(nn.Module):
             estimated probability of the hallucinated class (label 1).
             Used to compute AUROC.
         """
-        X_scaled = self._scaler.transform(X)
-        X_t = torch.from_numpy(X_scaled).float()
-        with torch.no_grad():
-            logits = self(X_t)
-            prob_pos = torch.sigmoid(logits).numpy()
-        return np.stack([1.0 - prob_pos, prob_pos], axis=1)
+        if self._classifier is None:
+            raise RuntimeError("Model has not been fitted yet.")
 
+        X_scaled = self._scaler.transform(X).astype(np.float32)
+        prob_pos = self._classifier.predict_proba(X_scaled)[:, 1]
+        return np.stack([1.0 - prob_pos, prob_pos], axis=1)
